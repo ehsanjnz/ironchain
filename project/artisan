@@ -1,0 +1,68 @@
+#!/usr/bin/env php
+<?php
+
+/**
+ * Artisan-like command runner for migrations and queue workers.
+ */
+
+use App\Services\QueueService;
+use Illuminate\Database\Capsule\Manager as DB;
+
+$container = require __DIR__ . '/bootstrap.php';
+
+$command = $argv[1] ?? null;
+
+/**
+ * Execute database migrations.
+ */
+function runMigrations(): void
+{
+    $migrations = glob(__DIR__ . '/database/migrations/*.php') ?: [];
+    sort($migrations);
+
+    foreach ($migrations as $migrationFile) {
+        $migration = require $migrationFile;
+        $migration();
+        echo 'Migrated: ' . basename($migrationFile) . PHP_EOL;
+    }
+}
+
+/**
+ * Process pending queue jobs in a loop.
+ */
+function runQueueWorker(): void
+{
+    $queue = new QueueService();
+    echo "Worker started..." . PHP_EOL;
+    while (true) {
+        $jobId = $queue->work();
+        if ($jobId) {
+            echo "Processed job #{$jobId}" . PHP_EOL;
+        }
+        sleep(2);
+    }
+}
+
+switch ($command) {
+    case 'migrate':
+        runMigrations();
+        break;
+    case 'queue:work':
+        runQueueWorker();
+        break;
+    case 'queue:push-demo':
+        DB::table('jobs')->insert([
+            'type' => 'demo',
+            'payload' => json_encode(['message' => 'Hello queue']),
+            'status' => 'pending',
+            'created_at' => date('Y-m-d H:i:s'),
+            'updated_at' => date('Y-m-d H:i:s'),
+        ]);
+        echo "Demo job pushed." . PHP_EOL;
+        break;
+    default:
+        echo "Available commands:" . PHP_EOL;
+        echo "  php artisan migrate" . PHP_EOL;
+        echo "  php artisan queue:work" . PHP_EOL;
+        echo "  php artisan queue:push-demo" . PHP_EOL;
+}
