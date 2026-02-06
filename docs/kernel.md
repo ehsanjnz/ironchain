@@ -1,18 +1,30 @@
-# Kernel & Message Bus
+# Kernel, Message Bus, and Network Contract
 
-## Kernel Responsibilities
+## 1. Kernel Responsibilities
 
-The kernel is the only component allowed to orchestrate side effects. It provides the deterministic event loop, message router, task scheduler, plugin loader, and thread isolation.
+The kernel is the deterministic control plane for a node process. It owns:
 
-**Thread model (solo edition):**
+- Event loop
+- Message routing
+- Task scheduling
+- Plugin loading and lifecycle management
+- Thread isolation boundaries
 
-- MainLoop thread
-- Worker1 thread
-- Worker2 thread
+No module may perform out-of-band coordination that bypasses kernel mediation.
 
-All modules must communicate exclusively via the kernel message bus.
+## 2. Thread Model (Solo Edition)
 
-## Module Interface
+- `MainLoop` thread
+- `Worker1` thread
+- `Worker2` thread
+
+Deterministic scheduling requirements:
+
+- Work assignment is derived from deterministic routing rules.
+- Cross-thread communication occurs only via kernel-managed queues.
+- Queue ordering and dequeue policy are deterministic and versioned.
+
+## 3. Module Interface Contract
 
 ```cpp
 class Module {
@@ -24,7 +36,13 @@ public:
 };
 ```
 
-## Message Bus
+Module invariants:
+
+- `onInit()` is idempotent under deterministic restart.
+- `onMessage()` is pure relative to input + module state and only emits side effects through returned/posted messages.
+- `onShutdown()` flushes deterministic checkpoint state only.
+
+## 4. Message Bus Contract
 
 ### Message Format
 
@@ -37,29 +55,90 @@ struct Message {
 };
 ```
 
-### Rules
+### Bus Rules
 
-- Direct module-to-module calls are forbidden.
-- The kernel owns message routing, queueing, and scheduling.
-- Message ordering must be deterministic.
-- Message serialization is deterministic and byte-identical across platforms.
+- Direct module-to-module calls are prohibited.
+- Kernel is exclusive owner of message queues and dispatch.
+- Ordering must be deterministic for equal input logs.
+- Payload encoding/decoding is canonical and byte-stable.
+- Routing failures are explicit and deterministic (no silent drop).
 
-## Scheduling Guarantees
+## 5. Scheduler Requirements
 
-The scheduler provides:
+- Deterministic run ordering (stable priority + sequence index).
+- Bounded queue depth and backpressure strategy.
+- Starvation prevention via deterministic fairness policy.
+- Replay mode executes identical dispatch order as live mode.
 
-- Deterministic ordering based on message timestamps and module priority
-- Backpressure controls to prevent unbounded queues
-- Strict isolation between modules to prevent shared mutable state
+## 6. Crash Safety and Replay
 
-## Crash Safety & Replay
+- Modules define checkpoint epochs and deterministic restore handlers.
+- Kernel replays persisted message logs to recover state.
+- Recovery path emits deterministic diagnostics and terminates on irrecoverable mismatch.
+- Restart is idempotent: repeated recovery yields identical post-recovery state.
 
-- Each module defines a checkpoint policy and deterministic recovery path.
-- The kernel restarts modules with replayed message sequences.
-- All restart paths are side-effect free outside the kernel.
+## 7. Plugin Loading
 
-## Plugin Loading
+- Plugins use explicit versioned ABI/API contracts.
+- Startup validates compatibility matrix before activation.
+- Initialization order is deterministic.
+- Plugin mismatch or contract violations fail-fast at startup.
 
-- Modules are loaded as plugins with explicit versioned interfaces.
-- Plugin initialization must be deterministic and idempotent.
-- Any plugin mismatch is treated as a fatal error at startup.
+## 8. Network Wire Protocol
+
+Frame format:
+
+```text
+[magic][version][type][length][payload][crc32]
+```
+
+Message types:
+
+- Handshake
+- PeerList
+- Block
+- Tx
+- BlockRequest
+- BlockResponse
+- StateRequest
+- StateResponse
+- Ping / Pong
+- ConsensusVote
+- SlashProof
+
+Validation requirements:
+
+- Strict bounds checks on length and payload schema.
+- CRC32 verification before decode.
+- Deterministic rejection path for malformed frames.
+- Version negotiation is explicit and replay-safe.
+
+## 9. Gossip Dissemination Rules
+
+- Max peers: 50
+- TTL: 3 hops
+- Broadcast fanout: 8 peers
+
+Operational constraints:
+
+- Peer selection algorithm must be deterministic under identical peer table snapshots.
+- Duplicate suppression and seen-set expiration must not depend on wall-clock nondeterminism.
+- Gossip backpressure must preserve liveness while maintaining queue bounds.
+
+## 10. Security and Isolation Boundaries
+
+- No global mutable state.
+- No shared writable state across modules without message serialization boundary.
+- No hidden side effects outside kernel-owned facilities.
+- No exception-based control flow in runtime-critical path.
+
+## 11. Deterministic Failure Policy
+
+A node encountering invariant violation must:
+
+1. Emit deterministic structured error.
+2. Persist forensic context.
+3. Halt transition progression.
+4. Require operator intervention or governed recovery path.
+
+Fail-fast behavior is preferred over potentially divergent continued execution.
